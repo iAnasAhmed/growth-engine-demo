@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+
+type NodeState = 'idle' | 'working' | 'done' | 'offline';
+type Node = { state: NodeState; detail: string; at?: string };
+type Post = { text: string; at: string; state: string; network: string; url: string | null };
+
+const sources = [
+  { key: 'bluesky', label: 'Bluesky' },
+  { key: 'linkedin', label: 'LinkedIn' },
+  { key: 'instagram', label: 'Instagram' },
+  { key: 'newsletter', label: 'Newsletter' },
+];
+const stages = [
+  { key: 'post', title: 'Post', tool: 'Postiz' },
+  { key: 'visit', title: 'Visit', tool: 'OpenPanel' },
+  { key: 'lead', title: 'Lead', tool: 'OpenPanel' },
+  { key: 'email', title: 'Follow-up', tool: 'useSend' },
+] as const;
+type StageKey = (typeof stages)[number]['key'];
+
+const newJourney = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
+const time = (iso: string) => new Date(iso).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const idle = (detail: string): Node => ({ state: 'idle', detail });
+const initial = (): Record<StageKey, Node> => ({
+  post: { state: 'working', detail: 'Loading the latest post…' },
+  visit: idle('Waiting for a click'),
+  lead: idle('Waiting for a sign-up'),
+  email: idle('Waiting for a lead'),
+});
+
+// Poll fn() until it returns a value, or give up after `ms`.
+async function waitFor<T>(fn: () => Promise<T | null>, alive: () => boolean, ms = 30000, every = 1500): Promise<T | null> {
+  const end = Date.now() + ms;
+  while (alive() && Date.now() < end) {
+    try { const v = await fn(); if (v) return v; } catch { /* retry */ }
+    await new Promise(r => setTimeout(r, every));
+  }
+  return null;
+}
+
+export function App() {
+  const [journey, setJourney] = useState(newJourney);
+  const [nodes, setNodes] = useState(initial);
+  const [post, setPost] = useState<Post | null>(null);
+  const [source, setSource] = useState('bluesky');
+  const [visited, setVisited] = useState(false);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [stats, setStats] = useState<{ visits: number; leads: number } | null>(null);
+  const run = useRef(0);
+
+  const set = (k: StageKey, n: Node) => setNodes(prev => ({ ...prev, [k]: n }));
+  const loadStats = useCallback(() => {
+    fetch('/api/counts').then(r => (r.ok ? r.json() : null)).then(setStats).catch(() => setStats(null));
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/post').then(async r => {
+      if (!r.ok) throw new Error();
+      const j = await r.json();
+      setPost(j.post);
+      set('post', j.post
+        ? { state: 'done', detail: `${j.post.state === 'PUBLISHED' ? 'Published' : 'Scheduled'} on ${j.post.network}`, at: j.post.at }
+        : { state: 'idle', detail: 'No posts yet. Schedule one in Postiz.' });
+    }).catch(() => set('post', { state: 'offline', detail: 'Postiz is not running' }));
+    loadStats();
+  }, [loadStats]);
+
+  async function visit() {
+    const me = ++run.current;
+    const alive = () => run.current === me;
+    setError('');
+    set('visit', { state: 'working', detail: 'Sending the visit…' });
+    const r = await fetch('/api/visit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ journey, source }) }).catch(() => null);
+    if (!r?.ok) return set('visit', { state: 'offline', detail: 'OpenPanel is not running' });
+    setVisited(true);
+    set('visit', { state: 'working', detail: 'Waiting for OpenPanel to store it…' });
+    const at = await waitFor(() => fetch(`/api/confirm?event=engine_visit&journey=${journey}`).then(r => r.json()).then(j => j.at as string | null), alive);
+    if (!alive()) return;
+    set('visit', at ? { state: 'done', detail: `Stored with utm_source=${source}`, at } : { state: 'offline', detail: 'Sent, but not confirmed yet' });
+    loadStats();
+  }
+
+  async function lead(e: FormEvent) {
+    e.preventDefault();
+    const me = run.current;
+    const alive = () => run.current === me;
+    setBusy(true); setError('');
+    try {
+      const r = await fetch('/api/lead', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ journey, source, name, email }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? 'Something went wrong.');
+      set('lead', j.tracked ? { state: 'working', detail: 'Waiting for OpenPanel to store it…' } : { state: 'offline', detail: 'OpenPanel is not running' });
+      set('email', j.email ? { state: 'working', detail: `Accepted: “${j.email.subject}”` } : { state: 'offline', detail: 'useSend is not running' });
+
+      const jobs: Promise<void>[] = [];
+      if (j.tracked) jobs.push(waitFor(() => fetch(`/api/confirm?event=engine_lead&journey=${journey}`).then(r => r.json()).then(x => x.at as string | null), alive).then(at => {
+        if (alive()) set('lead', at ? { state: 'done', detail: 'Lead stored (no personal data)', at } : { state: 'offline', detail: 'Sent, but not confirmed yet' });
+      }));
+      if (j.email) jobs.push(waitFor(() => fetch(`/api/email?id=${encodeURIComponent(j.email.id)}`).then(r => r.json()).then(x => {
+        const done = (x.events as { status: string; at: string }[] | undefined)?.find(ev => ev.status === 'DELIVERED' || ['BOUNCED', 'REJECTED', 'FAILED'].includes(ev.status));
+        return done ?? null;
+      }), alive, 60000).then(ev => {
+        if (!alive()) return;
+        set('email', ev ? { state: ev.status === 'DELIVERED' ? 'done' : 'offline', detail: ev.status === 'DELIVERED' ? 'Delivered' : ev.status.toLowerCase(), at: ev.at } : { state: 'offline', detail: 'Accepted, delivery not confirmed yet' });
+      }));
+      await Promise.all(jobs);
+      loadStats();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reset() {
+    run.current++;
+    setJourney(newJourney());
+    setNodes(prev => ({ ...initial(), post: prev.post }));
+    setVisited(false); setName(''); setEmail(''); setError('');
+  }
+
+  const doneCount = stages.filter(s => nodes[s.key].state === 'done').length;
+
+  return (
+    <>
+      <header className="top">
+        <a className="logo" href="#">Kiln<span>.</span></a>
+        <span className="tag">Growth engine demo</span>
+      </header>
+
+      <main className="wrap">
+        <section className="intro">
+          <p className="eyebrow">The growth engine</p>
+          <h1>One journey.<br /><em>Three tools I host myself.</em></h1>
+          <p className="lead">Follow a customer from a social post to a follow-up email. Each step runs on a real self-hosted tool, and the engine lights up only when that tool confirms it.</p>
+        </section>
+
+        <section className="engine card" aria-label="Engine status">
+          <ol className="nodes">
+            {stages.map((s, i) => {
+              const n = nodes[s.key];
+              return (
+                <li key={s.key} className={`node ${n.state}`}>
+                  <span className="dot" aria-hidden="true">{i + 1}</span>
+                  <div>
+                    <b>{s.title}</b><small className="tool">{s.tool}</small>
+                    <p>{n.detail}{n.at && <time> · {time(n.at)}</time>}</p>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+          <p className="progress" aria-live="polite">{doneCount} of 4 steps confirmed</p>
+        </section>
+
+        <div className="grid">
+          <section className="card">
+            <h2>1 · The post</h2>
+            {post ? (
+              <blockquote className="post">
+                <p>{post.text}</p>
+                <footer>{post.network} · {new Date(post.at).toLocaleString('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}{post.url && <> · <a href={post.url} target="_blank" rel="noopener noreferrer">View post ↗</a></>}</footer>
+              </blockquote>
+            ) : (
+              <p className="muted">{nodes.post.state === 'offline' ? 'Postiz is not running, so there is no post to show. You can still continue.' : nodes.post.detail}</p>
+            )}
+            <fieldset>
+              <legend>Where the visitor comes from</legend>
+              <div className="chips">
+                {sources.map(s => (
+                  <label key={s.key} className={`chip ${source === s.key ? 'on' : ''}`}>
+                    <input type="radio" name="source" checked={source === s.key} disabled={visited} onChange={() => setSource(s.key)} />{s.label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <button className="primary" onClick={visit} disabled={visited}>{visited ? 'Visited ✓' : 'Click the link in the post'}</button>
+          </section>
+
+          <section className="card">
+            <h2>2 · The landing page</h2>
+            {!visited ? (
+              <p className="muted">Click the link in the post first.</p>
+            ) : (
+              <form className="form landing" onSubmit={lead} noValidate>
+                <p className="offer">10% off your first bag.<span>Join the list and we’ll email you a code.</span></p>
+                <label>Name<input value={name} onChange={e => setName(e.target.value)} placeholder="Sara" autoComplete="given-name" maxLength={60} /></label>
+                <label>Email<input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" maxLength={120} /></label>
+                {error && <p className="error" role="alert">{error}</p>}
+                <button className="primary" disabled={busy || nodes.lead.state !== 'idle'}>{busy ? 'Sending…' : 'Send me the code'}</button>
+                <p className="fine">Local demo: the email is caught by a test mail server and never reaches a real inbox.</p>
+              </form>
+            )}
+          </section>
+        </div>
+
+        <div className="footer-row">
+          <p className="stats">
+            {stats ? <>Last 24 hours in OpenPanel: <b>{stats.visits}</b> visits · <b>{stats.leads}</b> leads</> : 'OpenPanel numbers unavailable.'}
+          </p>
+          <button className="ghost" onClick={reset}>Start a new journey</button>
+        </div>
+      </main>
+
+      <footer className="foot">
+        <p>Built by <a href="https://github.com/iAnasAhmed" target="_blank" rel="noopener noreferrer">Anas Ahmed</a> · Postiz, OpenPanel and useSend, all self-hosted forks.</p>
+      </footer>
+    </>
+  );
+}
