@@ -1,5 +1,7 @@
 # Kiln Growth Engine: one journey, three self-hosted tools
 
+[![CI](https://github.com/iAnasAhmed/growth-engine-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/iAnasAhmed/growth-engine-demo/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A standalone demo that follows one customer from a social post to a follow-up email. Each step runs on a real self-hosted open-source tool, and the engine marks a step done only when that tool confirms it.
 
 | Step | Tool | What happens |
