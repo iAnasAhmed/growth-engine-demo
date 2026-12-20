@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ShopperJourney } from './ShopperJourney';
+import { COPY, type Lang } from './i18n';
 
 type NodeState = 'idle' | 'working' | 'done' | 'offline';
 type Node = { state: NodeState; detail: string; at?: string };
@@ -207,26 +208,46 @@ function ProviderDemo() {
 
 export function App() {
   const [showProviders, setShowProviders] = useState(false);
+  const [lang, setLang] = useState<Lang>('en');
   const simulationOnly = import.meta.env.MODE === 'synthetic';
+  const t = COPY[lang];
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  }, [lang]);
 
   return (
     <>
       <header className="top">
-        <a className="logo" href="#">Kiln<span>.</span></a>
-        <span className="tag">Growth engine demo</span>
-        {!simulationOnly && (
-          <button className="ghost switch-demo" onClick={() => setShowProviders(current => !current)}>
-            {showProviders ? 'Open shopper simulation' : 'Open provider demo'}
+        <a className="logo" href="#" dir="ltr">Kiln<span>.</span></a>
+        <span className="tag">{t.brandTag}</span>
+        <div className="top-actions">
+          <button
+            type="button"
+            className="ghost lang-toggle"
+            onClick={() => setLang(current => (current === 'en' ? 'ar' : 'en'))}
+          >
+            {t.switchLang}
           </button>
-        )}
+          {!simulationOnly && (
+            <button
+              type="button"
+              className="ghost switch-demo"
+              onClick={() => setShowProviders(current => !current)}
+            >
+              {showProviders ? t.openSimulation : t.openProviderDemo}
+            </button>
+          )}
+        </div>
       </header>
 
       <main className="wrap">
-        {!simulationOnly && showProviders ? <ProviderDemo /> : <ShopperJourney />}
+        {!simulationOnly && showProviders ? <ProviderDemo /> : <ShopperJourney lang={lang} />}
       </main>
 
       <footer className="foot">
-        <p>Built by <a href="https://github.com/iAnasAhmed" target="_blank" rel="noopener noreferrer">Anas Ahmed</a> · Postiz, OpenPanel and useSend, all self-hosted forks.</p>
+        <p>{t.footerNote}</p>
       </footer>
     </>
   );

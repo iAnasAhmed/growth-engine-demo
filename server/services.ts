@@ -1,8 +1,9 @@
-// Server-side clients for the three self-hosted tools. Keys never reach the browser.
+// Server-side clients for the self-hosted tools. Keys never reach the browser.
 export type Env = {
   postiz: { url: string; key: string };
   openpanel: { url: string; project: string; writeId: string; writeSecret: string; readId: string; readSecret: string };
   usesend: { url: string; key: string; from: string };
+  formbricks?: { url: string; apiKey: string; environmentId: string; surveyId: string };
 };
 
 const json = async (res: Response, label: string) => {
@@ -115,4 +116,73 @@ export async function emailStatus(env: Env, id: string) {
     'useSend',
   )) as { emailEvents?: { status: string; createdAt: string }[] };
   return (r.emailEvents ?? []).map(e => ({ status: e.status, at: e.createdAt })).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+// ---- Formbricks (optional): post-delivery feedback ----
+export const FEEDBACK_REASONS = ['Taste', 'Freshness', 'Delivery speed', 'Price', 'Packaging'] as const;
+export type FeedbackAnswer = { nps: number; reason: string; comment: string };
+
+export function validateFeedback(input: unknown): FeedbackAnswer | string {
+  const b = (input ?? {}) as Record<string, unknown>;
+  const nps = Number(b.nps);
+  if (!Number.isInteger(nps) || nps < 0 || nps > 10) return 'Please pick a score from 0 to 10.';
+  const reason = String(b.reason ?? '');
+  if (!(FEEDBACK_REASONS as readonly string[]).includes(reason)) return 'Please pick what mattered most.';
+  const comment = String(b.comment ?? '').replace(/\s+/g, ' ').trim().slice(0, 280);
+  return { nps, reason, comment };
+}
+
+function formbricksConfig(env: Env) {
+  const f = env.formbricks;
+  if (!f?.apiKey || !f.environmentId || !f.surveyId) throw new Error('Formbricks not configured');
+  return f;
+}
+
+export async function submitFeedback(env: Env, answer: FeedbackAnswer) {
+  const f = formbricksConfig(env);
+  const res = await fetch(new URL(`/api/v1/client/${encodeURIComponent(f.environmentId)}/responses`, f.url), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      surveyId: f.surveyId,
+      finished: true,
+      data: { nps: answer.nps, reason: answer.reason, comment: answer.comment },
+    }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const r = (await json(res, 'Formbricks')) as { data: { id: string } };
+  return { id: r.data.id };
+}
+
+type FeedbackRow = { id: string; createdAt: string; data: { nps?: number; reason?: string; comment?: string } };
+
+export async function feedbackResults(env: Env) {
+  const f = formbricksConfig(env);
+  const rows: FeedbackRow[] = [];
+  for (let skip = 0; skip < 5000; skip += 250) {
+    const url = new URL('/api/v1/management/responses', f.url);
+    url.search = new URLSearchParams({ surveyId: f.surveyId, limit: '250', skip: String(skip) }).toString();
+    const r = (await json(
+      await fetch(url, { headers: { 'x-api-key': f.apiKey }, signal: AbortSignal.timeout(20000) }),
+      'Formbricks',
+    )) as { data: FeedbackRow[] };
+    rows.push(...r.data);
+    if (r.data.length < 250) break;
+  }
+  const scored = rows.filter(r => typeof r.data.nps === 'number');
+  const promoters = scored.filter(r => r.data.nps! >= 9).length;
+  const detractors = scored.filter(r => r.data.nps! <= 6).length;
+  const passives = scored.length - promoters - detractors;
+  const n = scored.length;
+  return {
+    total: rows.length,
+    nps: n ? Math.round(((promoters - detractors) / n) * 100) : null,
+    split: { promoters, passives, detractors },
+    reasons: FEEDBACK_REASONS.map(label => ({ label, value: rows.filter(r => r.data.reason === label).length })),
+    comments: rows
+      .filter(r => r.data.comment)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 5)
+      .map(r => ({ id: r.id, nps: r.data.nps ?? null, reason: r.data.reason ?? '', text: r.data.comment!, at: r.createdAt })),
+  };
 }

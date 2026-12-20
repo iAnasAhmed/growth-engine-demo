@@ -1,10 +1,14 @@
 import { defineConfig, loadEnv, type Connect } from 'vite';
 import react from '@vitejs/plugin-react';
-import { confirmEvent, counts, emailStatus, latestPost, sendFollowUp, track, type Env } from './server/services';
+import {
+  confirmEvent, counts, emailStatus, feedbackResults, latestPost, sendFollowUp, submitFeedback, track, validateFeedback,
+  type Env,
+} from './server/services';
+import { createIpRateLimiter } from './server/rateLimit';
 
 // Serves /api/* from the dev and preview servers. Every key stays here.
 function engineApi(mode: string) {
-  const e = loadEnv(mode, process.cwd(), ['POSTIZ_', 'OPENPANEL_', 'USESEND_']);
+  const e = loadEnv(mode, process.cwd(), ['POSTIZ_', 'OPENPANEL_', 'USESEND_', 'FORMBRICKS_']);
   const env: Env = {
     postiz: { url: e.POSTIZ_API_URL || 'http://localhost:3000', key: e.POSTIZ_API_KEY },
     openpanel: {
@@ -13,9 +17,16 @@ function engineApi(mode: string) {
       readId: e.OPENPANEL_READ_CLIENT_ID, readSecret: e.OPENPANEL_READ_CLIENT_SECRET,
     },
     usesend: { url: e.USESEND_API_URL || 'http://localhost:3200', key: e.USESEND_API_KEY, from: e.USESEND_FROM },
+    formbricks: {
+      url: e.FORMBRICKS_URL || 'http://localhost:3100',
+      apiKey: e.FORMBRICKS_API_KEY,
+      environmentId: e.FORMBRICKS_ENVIRONMENT_ID,
+      surveyId: e.FORMBRICKS_SURVEY_ID,
+    },
   };
   const sources = ['bluesky', 'linkedin', 'instagram', 'newsletter'];
-  const lastLead = new Map<string, number>(); // simple per-IP rate limit on emails
+  const leadLimit = createIpRateLimiter(8000); // per-IP rate limit on emails
+  const feedbackLimit = createIpRateLimiter(5000); // per-IP rate limit on feedback
 
   const handler: Connect.NextHandleFunction = (req, res, next) => {
     const url = new URL(req.url ?? '/', 'http://x');
@@ -56,8 +67,7 @@ function engineApi(mode: string) {
         if (!name) return send(400, { error: 'Please enter your name.' });
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) return send(400, { error: 'Please enter a valid email.' });
         const ip = req.socket.remoteAddress ?? '';
-        if (Date.now() - (lastLead.get(ip) ?? 0) < 8000) return send(429, { error: 'Please wait a few seconds.' });
-        lastLead.set(ip, Date.now());
+        if (!leadLimit.check(ip).allowed) return send(429, { error: 'Please wait a few seconds.' });
         // Track the lead (no personal data in analytics), then send the follow-up. Each step reports on its own.
         Promise.allSettled([
           track(env, 'engine_lead', { journey: b.journey, utm_source: source }, ua),
@@ -82,6 +92,20 @@ function engineApi(mode: string) {
       const id = url.searchParams.get('id') ?? '';
       if (!/^[\w-]{6,64}$/.test(id)) return send(400, { error: 'Invalid request.' });
       return void emailStatus(env, id).then(events => send(200, { events }), offline);
+    }
+
+    if (url.pathname === '/api/feedback' && req.method === 'POST') {
+      return readBody(b => {
+        const answer = validateFeedback(b);
+        if (typeof answer === 'string') return send(400, { error: answer });
+        const ip = req.socket.remoteAddress ?? '';
+        if (!feedbackLimit.check(ip).allowed) return send(429, { error: 'Please wait a few seconds.' });
+        submitFeedback(env, answer).then(r => send(200, r), offline);
+      });
+    }
+
+    if (url.pathname === '/api/feedback/results' && req.method === 'GET') {
+      return void feedbackResults(env).then(r => send(200, r), offline);
     }
     send(404, { error: 'Not found.' });
   };
