@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
+import { ShopperJourney } from './ShopperJourney';
+
 type NodeState = 'idle' | 'working' | 'done' | 'offline';
 type Node = { state: NodeState; detail: string; at?: string };
 type Post = { text: string; at: string; state: string; network: string; url: string | null };
@@ -38,7 +40,7 @@ async function waitFor<T>(fn: () => Promise<T | null>, alive: () => boolean, ms 
   return null;
 }
 
-export function App() {
+function ProviderDemo() {
   const [journey, setJourney] = useState(newJourney);
   const [nodes, setNodes] = useState(initial);
   const [post, setPost] = useState<Post | null>(null);
@@ -126,14 +128,9 @@ export function App() {
 
   return (
     <>
-      <header className="top">
-        <a className="logo" href="#">Kiln<span>.</span></a>
-        <span className="tag">Growth engine demo</span>
-      </header>
-
-      <main className="wrap">
+      <div>
         <section className="intro">
-          <p className="eyebrow">The growth engine</p>
+          <p className="eyebrow">Provider demo</p>
           <h1>One journey.<br /><em>Three tools I host myself.</em></h1>
           <p className="lead">Follow a customer from a social post to a follow-up email. Each step runs on a real self-hosted tool, and the engine lights up only when that tool confirms it.</p>
         </section>
@@ -203,6 +200,29 @@ export function App() {
           </p>
           <button className="ghost" onClick={reset}>Start a new journey</button>
         </div>
+      </div>
+    </>
+  );
+}
+
+export function App() {
+  const [showProviders, setShowProviders] = useState(false);
+  const simulationOnly = import.meta.env.MODE === 'synthetic';
+
+  return (
+    <>
+      <header className="top">
+        <a className="logo" href="#">Kiln<span>.</span></a>
+        <span className="tag">Growth engine demo</span>
+        {!simulationOnly && (
+          <button className="ghost switch-demo" onClick={() => setShowProviders(current => !current)}>
+            {showProviders ? 'Open shopper simulation' : 'Open provider demo'}
+          </button>
+        )}
+      </header>
+
+      <main className="wrap">
+        {!simulationOnly && showProviders ? <ProviderDemo /> : <ShopperJourney />}
       </main>
 
       <footer className="foot">

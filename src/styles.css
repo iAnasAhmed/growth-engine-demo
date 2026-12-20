@@ -86,6 +86,25 @@ legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 .foot { border-top: 1px solid var(--line); padding: 24px clamp(16px, 4vw, 48px); color: var(--muted); font-size: 14px; }
 .foot p { margin: 0; }
 
+.switch-demo { margin-left: auto; font-size: 14px; }
+.simulation-controls fieldset { margin-top: 0; }
+.simulation-controls .feedback-options { margin-top: 16px; }
+.simulation-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+.simulation-evidence { align-items: stretch; }
+.evidence { display: grid; gap: 10px; margin: 0; }
+.post + .evidence { margin-top: 16px; }
+.evidence div { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); gap: 10px; }
+.evidence dt { color: var(--muted); font-size: 14px; }
+.evidence dd { margin: 0; overflow-wrap: anywhere; }
+.delivery-value { text-transform: capitalize; }
+.simulation-takeaway { margin-top: 20px; }
+.simulation-takeaway p { margin: 0; }
+
+@media (max-width: 480px) {
+  .top { flex-wrap: wrap; }
+  .switch-demo { margin-left: 0; }
+}
+
 @media (max-width: 1000px) and (min-width: 861px) {
   .nodes { grid-template-columns: 1fr 1fr; row-gap: 24px; }
   .node::after { display: none; }

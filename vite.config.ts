@@ -92,8 +92,13 @@ function engineApi(mode: string) {
   };
 }
 
-export default defineConfig(({ mode }) => ({
-  plugins: [react(), engineApi(mode)],
-  server: { host: '127.0.0.1', port: 5183, strictPort: true },
-  preview: { host: '127.0.0.1', port: 5183, strictPort: true },
-}));
+export default defineConfig(({ command, mode }) => {
+  const providersEnabled = command === 'serve' && mode !== 'synthetic';
+
+  return {
+    envDir: providersEnabled ? undefined : false,
+    plugins: [react(), ...(providersEnabled ? [engineApi(mode)] : [])],
+    server: { host: '127.0.0.1', port: 5183, strictPort: true },
+    preview: { host: '127.0.0.1', port: 5183, strictPort: true },
+  };
+});
