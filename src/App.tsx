@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ShopperJourney } from './ShopperJourney';
-import { COPY, type Lang } from './i18n';
+import { COPY, type Lang, type ViewMode } from './i18n';
 
 type NodeState = 'idle' | 'working' | 'done' | 'offline';
 type Node = { state: NodeState; detail: string; at?: string };
@@ -209,6 +209,7 @@ function ProviderDemo() {
 export function App() {
   const [showProviders, setShowProviders] = useState(false);
   const [lang, setLang] = useState<Lang>('en');
+  const [mode, setMode] = useState<ViewMode>('story');
   const simulationOnly = import.meta.env.MODE === 'synthetic';
   const t = COPY[lang];
 
@@ -220,8 +221,50 @@ export function App() {
   return (
     <>
       <header className="top">
-        <a className="logo" href="#" dir="ltr">Kiln<span>.</span></a>
-        <span className="tag">{t.brandTag}</span>
+        <a
+          className="brand"
+          href="#"
+          onClick={e => {
+            e.preventDefault();
+            setShowProviders(false);
+            setMode('story');
+          }}
+        >
+          <span className="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <circle cx="3.5" cy="12" r="2" fill="currentColor" />
+              <circle cx="12.5" cy="4" r="2" fill="currentColor" />
+              <path d="M5 10.6C7 8.5 8.8 7.5 11 5.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              <path d="M9.4 4H12.5V7.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <span className="brand-stack">
+            <span className="brand-title">{t.brandName}</span>
+            <span className="brand-by">{lang === 'ar' ? 'من أنس أحمد' : 'by Anas Ahmed'}</span>
+          </span>
+        </a>
+
+        {!showProviders && (
+          <nav className="mode-switch" aria-label="View mode">
+            <button
+              type="button"
+              className={`mode-btn ${mode === 'story' ? 'active' : ''}`}
+              onClick={() => setMode('story')}
+              aria-pressed={mode === 'story'}
+            >
+              {t.modeStory}
+            </button>
+            <button
+              type="button"
+              className={`mode-btn ${mode === 'engineer' ? 'active' : ''}`}
+              onClick={() => setMode('engineer')}
+              aria-pressed={mode === 'engineer'}
+            >
+              {t.modeEngineer}
+            </button>
+          </nav>
+        )}
+
         <div className="top-actions">
           <button
             type="button"
@@ -236,18 +279,27 @@ export function App() {
               className="ghost switch-demo"
               onClick={() => setShowProviders(current => !current)}
             >
-              {showProviders ? t.openSimulation : t.openProviderDemo}
+              {showProviders ? t.backToEngine : t.openProviderDemo}
             </button>
           )}
         </div>
       </header>
 
       <main className="wrap">
-        {!simulationOnly && showProviders ? <ProviderDemo /> : <ShopperJourney lang={lang} />}
+        {!simulationOnly && showProviders ? (
+          <ProviderDemo />
+        ) : (
+          <ShopperJourney lang={lang} mode={mode} onModeChange={setMode} />
+        )}
       </main>
 
       <footer className="foot">
-        <p>{t.footerNote}</p>
+        <p>
+          {t.footerNote}{' '}
+          <a href="https://ianasahmed.com" target="_blank" rel="noopener noreferrer" dir="ltr">
+            {t.portfolioLink}
+          </a>
+        </p>
       </footer>
     </>
   );
