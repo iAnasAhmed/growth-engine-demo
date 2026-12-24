@@ -10,12 +10,18 @@ import { dispatchWithDedupe, InMemoryDedupeStore } from '../engine/dedupeStore';
 import { checkQuietHours, type MarketCode } from '../engine/quietHours';
 import { ConsentRegistry } from '../engine/consent';
 import {
-  estimateMessageCost,
   META_WHATSAPP_RATES_USD,
   validateTemplate,
 } from '../engine/templates';
 import { PriorityMessageQueue } from '../engine/priorityQueue';
 import { DeliveryTracker } from '../engine/deliveryQueue';
+import { MetaMessageRouter } from '../engine/metaRouter';
+import { CourierStatusGuard, otoCourierAdapter } from '../engine/courierAdapters';
+import { InMemoryLedger } from '../engine/ledger';
+import { formatMinorUnits, toMinorUnits } from '../engine/menaFormat';
+import { lintWhatsAppTemplate } from '../engine/bidiLinter';
+import { SettledCodCapiDispatcher } from '../engine/capiDispatcher';
+import { assignHoldout, RECOMMENDED_HOLDOUT_PCT } from '../engine/holdout';
 import { COPY, type Lang } from '../i18n';
 
 const ADAPTER_LIST: AdapterName[] = ['social', 'visits', 'whatsapp', 'email', 'feedback'];
@@ -50,7 +56,7 @@ export function EngineerLab({
             subject: `Thanks for your ${input.product}`,
             destination: 'test_inbox',
             includeOptOut: input.includeOptOut,
-            sentAt: '2026-12-21T12:00:00.000Z',
+            sentAt: '2026-12-24T12:00:00.000Z',
           },
         };
       },
@@ -86,15 +92,22 @@ export function EngineerLab({
     });
   }, [disabledAdapters, useKlaviyo]);
 
-  // 2. 7 Safeguards interactive proofs
+  // 2. 7 Core safeguards state
   const [stateTested, setStateTested] = useState<string | null>(null);
   const [dedupeResult, setDedupeResult] = useState<string | null>(null);
-  const [market, setMarket] = useState<MarketCode>('SA');
+  const [market, setMarket] = useState<MarketCode>('KW');
   const [isRamadan, setIsRamadan] = useState(false);
   const [optedOut, setOptedOut] = useState(false);
   const [addDiscount, setAddDiscount] = useState(false);
   const [priorityOrder, setPriorityOrder] = useState<string[] | null>(null);
   const [dlqResult, setDlqResult] = useState<string | null>(null);
+
+  // 3. V2 Chaos & Replay state
+  const [otoChaos, setOtoChaos] = useState<string | null>(null);
+  const [capChaos, setCapChaos] = useState<string | null>(null);
+  const [rerouteChaos, setRerouteChaos] = useState<string | null>(null);
+  const [replayChaos, setReplayChaos] = useState<string | null>(null);
+  const [copiedAudit, setCopiedAudit] = useState(false);
 
   function runStateTest() {
     const res = transitionOrderState('returned', 'delivered');
@@ -118,7 +131,6 @@ export function EngineerLab({
     setDedupeResult(`${t.tests.dedupe.resultPrefix} ${sent} sent, ${blocked} blocked (webhook_event_id)`);
   }
 
-  // Quiet hours evaluated live for 19:30 UTC (July 15 -> Cairo DST 22:30, Riyadh 22:30, Dubai 23:30, Kuwait 22:30)
   const quietCheck = checkQuietHours({
     market,
     at: '2026-07-15T19:30:00Z',
@@ -126,7 +138,6 @@ export function EngineerLab({
     isRamadan,
   });
 
-  // Consent evaluated live
   const consentReg = new ConsentRegistry();
   consentReg.recordOptIn({
     customerId: 'CUST-1',
@@ -142,7 +153,6 @@ export function EngineerLab({
     messageBody: 'Restock alert. Reply STOP to unsubscribe.',
   });
 
-  // Template guard evaluated live
   const templateCheck = validateTemplate({
     category: 'utility_confirmation',
     body: addDiscount
@@ -150,8 +160,6 @@ export function EngineerLab({
       : 'Confirm your COD order #2001 for Weekend Roast.',
     buttons: ['Confirm', 'Change address', 'Cancel'],
   });
-  const rateEG = estimateMessageCost('EG', 'utility_confirmation');
-  const rateEGMarketing = estimateMessageCost('EG', 'marketing');
 
   function runPriorityTest() {
     const q = new PriorityMessageQueue<string>();
@@ -169,10 +177,176 @@ export function EngineerLab({
       async () => {
         throw new Error('provider_503');
       },
-      { maxAttempts: 3, baseDelayMs: 500, sleep: async () => {}, now: () => '2026-12-21T12:00:00.000Z' },
+      { maxAttempts: 3, baseDelayMs: 500, sleep: async () => {}, now: () => '2026-12-24T12:00:00.000Z' },
     );
     if (tracker.getDeadLetterList().length === 1) {
       setDlqResult(t.tests.dlq.result);
+    }
+  }
+
+  // ---- V2 Chaos runners ----
+  function runOtoChaos() {
+    const guard = new CourierStatusGuard();
+    const delivered = otoCourierAdapter.parseWebhook({ webhookId: 'OTO-1', orderId: 'ORD-SA-10', status: 'delivered' });
+    guard.ingest(delivered);
+    const lateOfd = otoCourierAdapter.parseWebhook({ webhookId: 'OTO-LATE', orderId: 'ORD-SA-10', status: 'outForDelivery' });
+    const res = guard.ingest(lateOfd);
+    setOtoChaos(
+      !res.accepted
+        ? `Blocked (${res.reason}) · Order stays "${res.currentStatus}"`
+        : 'Accepted',
+    );
+  }
+
+  async function runCapChaos() {
+    const router = new MetaMessageRouter();
+    let hits = 0;
+    await router.dispatch(
+      {
+        phoneNumberId: 'PN-1',
+        recipientPhone: '+96550000002',
+        templateName: 'winback_v2',
+        declaredCategory: 'MARKETING',
+        idempotencyKey: 'cap-1',
+        nowMs: 1_000_000,
+      },
+      async () => {
+        hits += 1;
+        return { ok: false, errorCode: 131049, detail: 'Per-user frequency cap' };
+      },
+    );
+    const retryBlocked = await router.dispatch(
+      {
+        phoneNumberId: 'PN-1',
+        recipientPhone: '+96550000002',
+        templateName: 'winback_v2',
+        declaredCategory: 'MARKETING',
+        idempotencyKey: 'cap-2',
+        nowMs: 1_000_000 + 3_600_000,
+      },
+      async () => {
+        hits += 1;
+        return { ok: true, messageId: 'blocked' };
+      },
+    );
+    const utilExempt = await router.dispatch(
+      {
+        phoneNumberId: 'PN-1',
+        recipientPhone: '+96550000002',
+        templateName: 'cod_confirm',
+        declaredCategory: 'UTILITY',
+        idempotencyKey: 'cap-3',
+        nowMs: 1_000_000 + 3_600_000,
+      },
+      async () => ({ ok: true, messageId: 'wamid.util' }),
+    );
+    setCapChaos(`Marketing retry: ${retryBlocked.status} (transport hits=${hits}) · Utility confirm: ${utilExempt.status}`);
+  }
+
+  async function runRerouteChaos() {
+    const router = new MetaMessageRouter();
+    const res = await router.dispatch(
+      {
+        phoneNumberId: 'PN-1',
+        recipientPhone: '+96550000001',
+        templateName: 'promo_confirm_v1',
+        declaredCategory: 'UTILITY',
+        idempotencyKey: 'rr-1',
+        nowMs: 1_000_000,
+      },
+      async endpoint => {
+        if (endpoint.endsWith('/messages')) {
+          return { ok: false, errorCode: 131063, detail: 'Reclassified as marketing' };
+        }
+        return { ok: true, messageId: 'wamid.mm.2026' };
+      },
+    );
+    setRerouteChaos(
+      res.status === 'sent'
+        ? `131063 caught → rerouted idempotently to ${res.endpoint} (${res.messageId})`
+        : res.status,
+    );
+  }
+
+  function runReplayChaos() {
+    const ledger = new InMemoryLedger();
+    ledger.enqueueDeadLetter({
+      dlqId: 'DLQ-POISON-1',
+      tenantId: 'store-kw-1',
+      sourcePlatform: 'oto',
+      eventType: 'statusUpdate',
+      idempotencyKey: 'oto::WH-POISON-1',
+      rawPayload: { orderId: 'ORD-KW-1', status: 'delivered' },
+      error: 'transient_parse_timeout',
+      failedAt: '2026-12-24T08:05:00.000Z',
+    });
+    const r1 = ledger.replayDeadLetter('DLQ-POISON-1', raw => ({ ...raw, recovered: true }), '2026-12-24T08:10:00.000Z');
+    const r2 = ledger.replayDeadLetter('DLQ-POISON-1', raw => ({ ...raw, recovered: true }), '2026-12-24T08:11:00.000Z');
+    const ins1 = r1.replayed && r1.eventResult.inserted;
+    const ins2 = r2.replayed && r2.eventResult.inserted;
+    setReplayChaos(`Replay #1 inserted=${String(ins1)} · Replay #2 inserted=${String(ins2)} (events total=${ledger.listEvents().length})`);
+  }
+
+  // ---- Live V2 Inspector snapshot (real engine output) ----
+  const sampleLedger = new InMemoryLedger();
+  const sampleEvent = sampleLedger.appendEvent({
+    eventId: 'EVT-KW-2001',
+    tenantId: 'store-kw-1',
+    sourcePlatform: 'salla',
+    eventType: 'order.created',
+    idempotencyKey: 'salla::WH-2001',
+    occurredAt: '2026-12-24T08:00:00.000Z',
+    canonicalPayload: { orderId: 'ORD-DEMO-2001', totalMinor: toMinorUnits('15.750', 'KWD'), currency: 'KWD' },
+  });
+  const sampleConsent = sampleLedger.appendConsent({
+    consentId: 'CNS-PDPL-01',
+    tenantId: 'store-eg-1',
+    customerId: '+201012345678',
+    channel: 'whatsapp',
+    action: 'opt_in',
+    exactWording: 'أوافق على استلام تحديثات الطلب عبر واتساب.',
+    policyVersion: 'pdpl-2026-v1',
+    recordedAt: '2026-12-24T08:00:00.000Z',
+  });
+  const bidiCheck = lintWhatsAppTemplate('تأكيد طلبك #ORD-2001 للرقم +96550000001 بنجاح.');
+  const sampleCapi = new SettledCodCapiDispatcher();
+  sampleCapi.recordInboundCtwaClick({
+    orderId: 'ORD-DEMO-2001',
+    phoneE164: '+96550000001',
+    ctwaClid: 'ctwa_demo_965',
+    capturedAt: '2026-12-23T12:00:00.000Z',
+  });
+  const sampleCapiDispatch = sampleCapi.dispatchSettledCod({
+    orderId: 'ORD-DEMO-2001',
+    phoneE164: '+96550000001',
+    courierStatus: 'delivered',
+    codCollectedMinor: 15750,
+    currency: 'KWD',
+    occurredAt: '2026-12-24T08:00:00.000Z',
+    nowIso: '2026-12-24T08:30:00.000Z',
+  });
+  const sampleHoldout = assignHoldout({
+    salt: 'growth-engine-v2',
+    phoneE164: '+96550000001',
+    experimentId: 'post_delivery_winback',
+    holdoutPercent: RECOMMENDED_HOLDOUT_PCT.postDeliveryWinback,
+  });
+
+  async function copyAuditSnapshot() {
+    const payload = {
+      event: sampleEvent.inserted ? sampleEvent.row : null,
+      consent_3yr_pdpl: sampleConsent,
+      kwd_minor_units: { minor: toMinorUnits('15.750', 'KWD'), formatted: formatMinorUnits(15750, 'KWD') },
+      bidi_lint: { issuesCaught: bidiCheck.issues.length, sanitized: bidiCheck.sanitized },
+      capi_dispatch: sampleCapiDispatch,
+      holdout_assignment: sampleHoldout,
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setCopiedAudit(true);
+      setTimeout(() => setCopiedAudit(false), 2000);
+    } catch {
+      setCopiedAudit(false);
     }
   }
 
@@ -317,9 +491,7 @@ export function EngineerLab({
                 );
               })}
             </div>
-            <p className="fine">
-              {t.tests.template.rateNote} (EG: ${rateEG.costUsd.toFixed(4)} vs ${rateEGMarketing.costUsd.toFixed(4)})
-            </p>
+            <p className="fine">{t.tests.template.rateNote}</p>
           </article>
 
           <article className="surface-card proof-card">
@@ -344,6 +516,110 @@ export function EngineerLab({
             </p>
           </article>
         </div>
+      </section>
+
+      <section className="lab-section" aria-labelledby="chaos-heading">
+        <h2 id="chaos-heading" className="card-heading">{t.chaosHeading}</h2>
+        <p className="muted-copy section-sub">{t.chaosLead}</p>
+
+        <div className="lab-grid">
+          <article className="surface-card proof-card">
+            <button type="button" className="btn-secondary" onClick={runOtoChaos}>
+              {t.chaos.otoBtn}
+            </button>
+            <p className={`proof-output ${otoChaos ? 'out-block' : ''}`} dir="ltr">
+              {otoChaos ?? t.chaos.otoIdle}
+            </p>
+          </article>
+
+          <article className="surface-card proof-card">
+            <button type="button" className="btn-secondary" onClick={() => void runCapChaos()}>
+              {t.chaos.capBtn}
+            </button>
+            <p className={`proof-output ${capChaos ? 'out-ok' : ''}`} dir="ltr">
+              {capChaos ?? t.chaos.capIdle}
+            </p>
+          </article>
+
+          <article className="surface-card proof-card">
+            <button type="button" className="btn-secondary" onClick={() => void runRerouteChaos()}>
+              {t.chaos.rerouteBtn}
+            </button>
+            <p className={`proof-output ${rerouteChaos ? 'out-ok' : ''}`} dir="ltr">
+              {rerouteChaos ?? t.chaos.rerouteIdle}
+            </p>
+          </article>
+
+          <article className="surface-card proof-card">
+            <button type="button" className="btn-secondary" onClick={runReplayChaos}>
+              {t.chaos.replayBtn}
+            </button>
+            <p className={`proof-output ${replayChaos ? 'out-ok' : ''}`} dir="ltr">
+              {replayChaos ?? t.chaos.replayIdle}
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section className="surface-card lab-section" aria-labelledby="inspector-heading">
+        <div className="outcome-head">
+          <h2 id="inspector-heading" className="card-heading">{t.inspectorHeading}</h2>
+          <button type="button" className="btn-secondary" onClick={() => void copyAuditSnapshot()}>
+            {copiedAudit ? t.copiedAuditBtn : t.copyAuditBtn}
+          </button>
+        </div>
+        <p className="muted-copy section-sub">{t.inspectorLead}</p>
+
+        <dl className="inspector-list">
+          <div>
+            <dt>{t.inspectorLabels.eventRow}</dt>
+            <dd dir="ltr">
+              <code>
+                {sampleEvent.inserted
+                  ? `${sampleEvent.row.eventId} · ${sampleEvent.row.idempotencyKey} (UNIQUE)`
+                  : 'duplicate'}
+              </code>
+            </dd>
+          </div>
+          <div>
+            <dt>{t.inspectorLabels.consentRow}</dt>
+            <dd dir="ltr">
+              <code>
+                {`${sampleConsent.consentId} · ${sampleConsent.policyVersion} · retainUntil=${sampleConsent.retainUntil.slice(0, 10)}`}
+              </code>
+            </dd>
+          </div>
+          <div>
+            <dt>{t.inspectorLabels.kwdFormat}</dt>
+            <dd dir="ltr">
+              <code>{`toMinorUnits("15.750", "KWD") = ${toMinorUnits('15.750', 'KWD')} fils → ${formatMinorUnits(15750, 'KWD')}`}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{t.inspectorLabels.bidiCheck}</dt>
+            <dd dir="ltr">
+              <code>{`caught ${bidiCheck.issues.length} unisolated LTR tokens → wrapped in \\u2066…\\u2069`}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{t.inspectorLabels.capiKey}</dt>
+            <dd dir="ltr">
+              <code>
+                {sampleCapiDispatch.status === 'dispatched'
+                  ? `${sampleCapiDispatch.record.dispatchKey} · ${sampleCapiDispatch.record.actionSource} · ctwa_clid=${sampleCapiDispatch.record.ctwaClid}`
+                  : sampleCapiDispatch.reason}
+              </code>
+            </dd>
+          </div>
+          <div>
+            <dt>{t.inspectorLabels.holdoutRow}</dt>
+            <dd dir="ltr">
+              <code>
+                {`bucket=${sampleHoldout.bucket}/99 · ${sampleHoldout.group} (${sampleHoldout.holdoutPercent}% winback holdout; confirm #1 = 0%)`}
+              </code>
+            </dd>
+          </div>
+        </dl>
       </section>
 
       <section className="surface-card tradeoff-card">

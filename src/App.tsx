@@ -1,7 +1,24 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ShopperJourney } from './ShopperJourney';
-import { COPY, type Lang, type ViewMode } from './i18n';
+import { COPY, type Lang, type StoryScenarioId, type ViewMode } from './i18n';
+
+const VALID_SCENARIOS: readonly StoryScenarioId[] = [
+  'confirmed', 'silent', 'blocked_shopify', 'refused_rto', 'damaged',
+];
+
+function readInitialUrlState(): { lang: Lang; mode: ViewMode; scenario: StoryScenarioId } {
+  if (typeof window === 'undefined') return { lang: 'en', mode: 'story', scenario: 'confirmed' };
+  const params = new URLSearchParams(window.location.search);
+  const lang: Lang = params.get('lang') === 'ar' ? 'ar' : 'en';
+  const mode: ViewMode = params.get('mode') === 'engineer' ? 'engineer' : 'story';
+  const rawScenario = params.get('scenario');
+  const scenario: StoryScenarioId =
+    rawScenario && (VALID_SCENARIOS as readonly string[]).includes(rawScenario)
+      ? (rawScenario as StoryScenarioId)
+      : 'confirmed';
+  return { lang, mode, scenario };
+}
 
 type NodeState = 'idle' | 'working' | 'done' | 'offline';
 type Node = { state: NodeState; detail: string; at?: string };
@@ -207,9 +224,11 @@ function ProviderDemo() {
 }
 
 export function App() {
+  const initial = readInitialUrlState();
   const [showProviders, setShowProviders] = useState(false);
-  const [lang, setLang] = useState<Lang>('en');
-  const [mode, setMode] = useState<ViewMode>('story');
+  const [lang, setLang] = useState<Lang>(initial.lang);
+  const [mode, setMode] = useState<ViewMode>(initial.mode);
+  const [scenario, setScenario] = useState<StoryScenarioId>(initial.scenario);
   const simulationOnly = import.meta.env.MODE === 'synthetic';
   const t = COPY[lang];
 
@@ -217,6 +236,17 @@ export function App() {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams();
+    if (lang !== 'en') params.set('lang', lang);
+    if (mode !== 'story') params.set('mode', mode);
+    if (mode === 'story' && scenario !== 'confirmed') params.set('scenario', scenario);
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [lang, mode, scenario]);
 
   return (
     <>
@@ -289,7 +319,13 @@ export function App() {
         {!simulationOnly && showProviders ? (
           <ProviderDemo />
         ) : (
-          <ShopperJourney lang={lang} mode={mode} onModeChange={setMode} />
+          <ShopperJourney
+            lang={lang}
+            mode={mode}
+            scenario={scenario}
+            onScenarioChange={setScenario}
+            onModeChange={setMode}
+          />
         )}
       </main>
 

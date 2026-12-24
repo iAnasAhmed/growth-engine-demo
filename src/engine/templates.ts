@@ -61,12 +61,16 @@ export type CountryRateCard = {
   currency: 'USD';
   utilityUsd: number;
   marketingUsd: number;
+  serviceUsd: number;
+  freeServiceMonthlyTier: number;
+  effectiveDate: string;
   source: string;
 };
 
 /**
- * Verified per-delivered-message USD rates from Meta WhatsApp Business Platform
- * rate card (checked Dec 2026). Kuwait maps to Meta's Rest of Middle East tier.
+ * Verified per-delivered-message USD rates reflecting Meta's Oct 1, 2026 overhaul:
+ * - Kuwait (+965) moved from Rest of Middle East to standalone pricing ($0.0440 utility / $0.0792 marketing).
+ * - Utility inside 24h CSW and service replies after the 1,000/mo free tier are billed at the market's utility rate.
  */
 export const META_WHATSAPP_RATES_USD: Record<MarketCode, CountryRateCard> = {
   EG: {
@@ -75,7 +79,10 @@ export const META_WHATSAPP_RATES_USD: Record<MarketCode, CountryRateCard> = {
     currency: 'USD',
     utilityUsd: 0.0036,
     marketingUsd: 0.0644,
-    source: 'Meta WhatsApp Business Platform USD rate card (checked Dec 2026)',
+    serviceUsd: 0.0036,
+    freeServiceMonthlyTier: 1000,
+    effectiveDate: '2026-10-01',
+    source: 'Meta WhatsApp Business Platform USD rate card (partner-republished Oct–Dec 2026)',
   },
   SA: {
     market: 'SA',
@@ -83,7 +90,10 @@ export const META_WHATSAPP_RATES_USD: Record<MarketCode, CountryRateCard> = {
     currency: 'USD',
     utilityUsd: 0.0107,
     marketingUsd: 0.0576,
-    source: 'Meta WhatsApp Business Platform USD rate card (checked Dec 2026)',
+    serviceUsd: 0.0107,
+    freeServiceMonthlyTier: 1000,
+    effectiveDate: '2026-10-01',
+    source: 'Meta WhatsApp Business Platform USD rate card (partner-republished Oct–Dec 2026)',
   },
   AE: {
     market: 'AE',
@@ -91,17 +101,55 @@ export const META_WHATSAPP_RATES_USD: Record<MarketCode, CountryRateCard> = {
     currency: 'USD',
     utilityUsd: 0.0157,
     marketingUsd: 0.0576,
-    source: 'Meta WhatsApp Business Platform USD rate card (checked Dec 2026)',
+    serviceUsd: 0.0157,
+    freeServiceMonthlyTier: 1000,
+    effectiveDate: '2026-10-01',
+    source: 'Meta WhatsApp Business Platform USD rate card (partner-republished Oct–Dec 2026)',
   },
   KW: {
     market: 'KW',
-    countryLabel: 'Kuwait (+965, Rest of Middle East tier)',
+    countryLabel: 'Kuwait (+965, standalone Oct 2026 rate)',
     currency: 'USD',
-    utilityUsd: 0.0091,
-    marketingUsd: 0.0392,
-    source: 'Meta WhatsApp Business Platform USD rate card — Rest of Middle East tier (checked Dec 2026)',
+    utilityUsd: 0.044,
+    marketingUsd: 0.0792,
+    serviceUsd: 0.044,
+    freeServiceMonthlyTier: 1000,
+    effectiveDate: '2026-10-01',
+    source: 'Meta WhatsApp Business Platform standalone Kuwait rate (effective Oct 1, 2026)',
   },
 };
+
+export type FlowVsBotCostComparison = {
+  market: MarketCode;
+  countryLabel: string;
+  oneStepFlowUsd: number;
+  multiTurnBotUsd: number;
+  botTurns: number;
+  savedPerOrderUsd: number;
+  source: string;
+};
+
+/**
+ * Compares 1-screen Endpointless WhatsApp Flow (1 utility message + 1 free inbound nfm_reply)
+ * against a multi-turn bot (1 utility message + N-1 billed outbound service replies after free tier).
+ */
+export function compareFlowVsBotCost(market: MarketCode, botTurns = 4): FlowVsBotCostComparison {
+  const safeTurns = Math.max(1, Math.floor(botTurns));
+  const card = META_WHATSAPP_RATES_USD[market];
+  const oneStepFlowUsd = Number(card.utilityUsd.toFixed(4));
+  const multiTurnBotUsd = Number((card.utilityUsd + (safeTurns - 1) * card.serviceUsd).toFixed(4));
+  const savedPerOrderUsd = Number((multiTurnBotUsd - oneStepFlowUsd).toFixed(4));
+
+  return {
+    market: card.market,
+    countryLabel: card.countryLabel,
+    oneStepFlowUsd,
+    multiTurnBotUsd,
+    botTurns: safeTurns,
+    savedPerOrderUsd,
+    source: card.source,
+  };
+}
 
 export function estimateMessageCost(market: MarketCode, category: TemplateCategory) {
   const card = META_WHATSAPP_RATES_USD[market];

@@ -5,15 +5,20 @@ import {
   type CustomerReply,
   type JourneyRunResult,
 } from '../engine/journeyEngine';
+import { compareFlowVsBotCost } from '../engine/templates';
+import { buildCodConfirmationFlow, parseFlowReply } from '../engine/whatsappFlow';
+import { bostaCourierAdapter } from '../engine/courierAdapters';
+import { SettledCodCapiDispatcher } from '../engine/capiDispatcher';
 import { COPY, type Lang, type StoryScenarioId } from '../i18n';
 
-const SCENARIO_IDS: StoryScenarioId[] = ['confirmed', 'silent', 'blocked_shopify', 'damaged'];
+const SCENARIO_IDS: StoryScenarioId[] = ['confirmed', 'silent', 'blocked_shopify', 'refused_rto', 'damaged'];
 const REPLY_OPTIONS: CustomerReply[] = ['confirm', 'change_address', 'cancel', 'silent'];
+const COST_MARKETS = ['KW', 'SA', 'EG'] as const;
 
 type StoryConfig = {
   reply: CustomerReply;
   deliverySource: 'courier' | 'shopify';
-  deliveryStatus: 'delivered' | 'fulfilled' | 'pending';
+  deliveryStatus: 'delivered' | 'fulfilled' | 'pending' | 'returned';
   feedbackKind: 'routine' | 'complaint';
 };
 
@@ -36,6 +41,12 @@ const SCENARIO_PRESETS: Record<StoryScenarioId, StoryConfig> = {
     deliveryStatus: 'fulfilled',
     feedbackKind: 'routine',
   },
+  refused_rto: {
+    reply: 'confirm',
+    deliverySource: 'courier',
+    deliveryStatus: 'returned',
+    feedbackKind: 'routine',
+  },
   damaged: {
     reply: 'confirm',
     deliverySource: 'courier',
@@ -46,15 +57,24 @@ const SCENARIO_PRESETS: Record<StoryScenarioId, StoryConfig> = {
 
 export function StoryView({
   lang,
+  scenario,
+  onScenarioChange,
   onOpenEngineerLab,
 }: {
   lang: Lang;
+  scenario: StoryScenarioId;
+  onScenarioChange: (next: StoryScenarioId) => void;
   onOpenEngineerLab: () => void;
 }) {
   const t = COPY[lang].story;
-  const [scenario, setScenario] = useState<StoryScenarioId>('confirmed');
-  const [reply, setReply] = useState<CustomerReply>('confirm');
+  const [reply, setReply] = useState<CustomerReply>(SCENARIO_PRESETS[scenario].reply);
   const [result, setResult] = useState<JourneyRunResult | null>(null);
+
+  // Interactive 1-screen Endpointless WhatsApp Flow sheet
+  const [flowOpen, setFlowOpen] = useState(false);
+  const [shortAddrInput, setShortAddrInput] = useState('RRRD2929');
+  const [rescheduleDate, setRescheduleDate] = useState('2026-12-27');
+  const [flowResultNote, setFlowResultNote] = useState<string | null>(null);
 
   const preset = SCENARIO_PRESETS[scenario];
 
@@ -65,12 +85,12 @@ export function StoryView({
         ? 'SHP-FUL-2001'
         : preset.deliveryStatus === 'delivered'
           ? 'DEL-DEMO-2001'
-          : 'DEL-PEND-2001';
+          : preset.deliveryStatus === 'returned'
+            ? 'BOSTA-EX4-2001'
+            : 'DEL-PEND-2001';
 
-    const effectiveStatus =
-      reply === 'silent' ? 'pending' : preset.deliveryStatus;
-    const effectiveSource =
-      reply === 'silent' ? 'courier' : preset.deliverySource;
+    const effectiveStatus = reply === 'silent' ? 'pending' : preset.deliveryStatus;
+    const effectiveSource = reply === 'silent' ? 'courier' : preset.deliverySource;
 
     void runFullJourney(
       {
@@ -115,21 +135,102 @@ export function StoryView({
   }, [scenario, reply, preset.deliverySource, preset.deliveryStatus, preset.feedbackKind]);
 
   function pickScenario(id: StoryScenarioId) {
-    setScenario(id);
+    onScenarioChange(id);
     setReply(SCENARIO_PRESETS[id].reply);
+    setFlowResultNote(null);
+  }
+
+  function submitWhatsAppFlow() {
+    const flowPayload = buildCodConfirmationFlow({
+      flowId: 'FLOW-COD-GCC-1',
+      orderId: 'ORD-DEMO-2001',
+      customerName: 'Nadia Al-Mansoor',
+      codTotalFormatted: '15.750 KWD',
+      city: 'Salmiya',
+      currentAddress: 'Salmiya Block 4, Kuwait',
+      shortAddress: shortAddrInput,
+      locale: lang,
+    });
+    const parsed = parseFlowReply(
+      JSON.stringify(
+        shortAddrInput.trim()
+          ? {
+              flow_token: flowPayload.flowToken,
+              action: 'change_address',
+              short_address: shortAddrInput.trim(),
+              updated_address: `National Short Address ${shortAddrInput.trim().toUpperCase()}`,
+            }
+          : {
+              flow_token: flowPayload.flowToken,
+              action: 'reschedule',
+              delivery_date: rescheduleDate,
+            },
+      ),
+    );
+
+    if (parsed.ok) {
+      setReply('change_address');
+      if (parsed.action === 'change_address') {
+        setFlowResultNote(
+          `${t.flowSavedPrefix} ${parsed.flowId} / ${parsed.orderId} → ${parsed.shortAddress ?? parsed.updatedAddress}`,
+        );
+      } else if (parsed.action === 'reschedule') {
+        setFlowResultNote(
+          `${t.flowSavedPrefix} ${parsed.flowId} / ${parsed.orderId} → ${parsed.deliveryDate}`,
+        );
+      }
+    } else {
+      setFlowResultNote(`Flow validation: ${parsed.reason}`);
+    }
   }
 
   const courierDelivered = result?.orderState === 'delivered';
   const emailSent = result?.steps.followUpEmail.status === 'ok';
   const isCancelled = reply === 'cancel';
   const isSilent = reply === 'silent';
+  const isRefusedRto = !isCancelled && !isSilent && scenario === 'refused_rto';
   const isShopifyOnly = !isCancelled && !isSilent && preset.deliverySource === 'shopify';
+
+  // Run real Bosta + Settled-COD Meta CAPI dispatcher to compute live CAPI signal status
+  const bostaEvent = isRefusedRto
+    ? bostaCourierAdapter.parseWebhook({
+        _id: 'BOSTA-EX4-2001',
+        businessReference: 'ORD-DEMO-2001',
+        type: 'SEND',
+        state: 41,
+        exceptionCode: 4,
+      })
+    : null;
+
+  const capi = new SettledCodCapiDispatcher();
+  capi.recordInboundCtwaClick({
+    orderId: 'ORD-DEMO-2001',
+    phoneE164: '+96550000001',
+    ctwaClid: 'ctwa_demo_965',
+    capturedAt: '2026-12-23T12:00:00.000Z',
+  });
+  const capiResult = capi.dispatchSettledCod({
+    orderId: 'ORD-DEMO-2001',
+    phoneE164: '+96550000001',
+    courierStatus: isRefusedRto
+      ? (bostaEvent?.status ?? 'refused_open_box')
+      : courierDelivered
+        ? 'delivered'
+        : 'out_for_delivery',
+    codCollectedMinor: 15750,
+    currency: 'KWD',
+    occurredAt: '2026-12-24T08:00:00.000Z',
+    nowIso: '2026-12-24T08:30:00.000Z',
+  });
+  const capiDispatched = capiResult.status === 'dispatched';
 
   const heldReason = isCancelled
     ? t.emailHeldReasons.cancelled
-    : isShopifyOnly
-      ? t.emailHeldReasons.shopify
-      : t.emailHeldReasons.pending;
+    : isRefusedRto
+      ? t.emailHeldReasons.refused_rto
+      : isShopifyOnly
+        ? t.emailHeldReasons.shopify
+        : t.emailHeldReasons.pending;
 
   const timelineItems = [
     {
@@ -161,10 +262,14 @@ export function StoryView({
       key: 'delivery',
       title: t.steps.delivery.title,
       tool: t.steps.delivery.tool,
-      tone: courierDelivered ? ('done' as const) : isCancelled ? ('cancelled' as const) : ('held' as const),
+      tone: courierDelivered
+        ? ('done' as const)
+        : isCancelled || isRefusedRto
+          ? ('cancelled' as const)
+          : ('held' as const),
       statusLabel: courierDelivered
         ? t.stepStatus.done
-        : isCancelled
+        : isCancelled || isRefusedRto
           ? t.stepStatus.cancelled
           : t.stepStatus.held,
     },
@@ -172,10 +277,14 @@ export function StoryView({
       key: 'email',
       title: t.steps.email.title,
       tool: t.steps.email.tool,
-      tone: emailSent ? ('done' as const) : isCancelled ? ('cancelled' as const) : ('held' as const),
+      tone: emailSent
+        ? ('done' as const)
+        : isCancelled || isRefusedRto
+          ? ('cancelled' as const)
+          : ('held' as const),
       statusLabel: emailSent
         ? t.stepStatus.done
-        : isCancelled
+        : isCancelled || isRefusedRto
           ? t.stepStatus.cancelled
           : t.stepStatus.held,
     },
@@ -183,10 +292,14 @@ export function StoryView({
       key: 'feedback',
       title: t.steps.feedback.title,
       tool: t.steps.feedback.tool,
-      tone: courierDelivered ? ('done' as const) : isCancelled ? ('cancelled' as const) : ('held' as const),
+      tone: courierDelivered
+        ? ('done' as const)
+        : isCancelled || isRefusedRto
+          ? ('cancelled' as const)
+          : ('held' as const),
       statusLabel: courierDelivered
         ? t.stepStatus.done
-        : isCancelled
+        : isCancelled || isRefusedRto
           ? t.stepStatus.cancelled
           : t.stepStatus.held,
     },
@@ -206,7 +319,7 @@ export function StoryView({
 
       <section className="scenarios-block" aria-labelledby="scenarios-heading">
         <p id="scenarios-heading" className="section-label">{t.scenariosLabel}</p>
-        <div className="scenario-grid">
+        <div className="scenario-grid scenario-grid-5">
           {SCENARIO_IDS.map(id => {
             const active = scenario === id;
             return (
@@ -242,6 +355,23 @@ export function StoryView({
               </li>
             ))}
           </ol>
+
+          <div className="cost-strip">
+            <p className="cost-strip-title">{t.costStripTitle}</p>
+            <div className="cost-strip-grid" dir="ltr">
+              {COST_MARKETS.map(m => {
+                const cmp = compareFlowVsBotCost(m, 4);
+                return (
+                  <div key={m} className="cost-cell">
+                    <strong>{m}</strong>
+                    <span>{t.costFlowLabel}: ${cmp.oneStepFlowUsd.toFixed(4)}</span>
+                    <span>{t.costBotLabel}: ${cmp.multiTurnBotUsd.toFixed(4)}</span>
+                    <span className="text-ok">{t.costSavedLabel}: ${cmp.savedPerOrderUsd.toFixed(4)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <div className="preview-stack">
@@ -269,6 +399,46 @@ export function StoryView({
                       {t.waButtons[opt]}
                     </button>
                   ))}
+                </div>
+
+                <div className="flow-drawer-wrap">
+                  <button
+                    type="button"
+                    className="btn-secondary flow-toggle-btn"
+                    onClick={() => setFlowOpen(o => !o)}
+                    aria-expanded={flowOpen}
+                  >
+                    {t.flowToggleLabel}
+                  </button>
+
+                  {flowOpen && (
+                    <div className="flow-sheet">
+                      <p className="flow-sheet-title" dir="ltr">{t.flowTitle}</p>
+                      <label className="flow-field">
+                        <span>{t.flowShortAddrLabel}</span>
+                        <input
+                          type="text"
+                          value={shortAddrInput}
+                          onChange={e => setShortAddrInput(e.target.value)}
+                          placeholder="RRRD2929"
+                          dir="ltr"
+                        />
+                      </label>
+                      <label className="flow-field">
+                        <span>{t.flowDateLabel}</span>
+                        <input
+                          type="date"
+                          value={rescheduleDate}
+                          onChange={e => setRescheduleDate(e.target.value)}
+                          dir="ltr"
+                        />
+                      </label>
+                      <button type="button" className="btn-primary flow-submit" onClick={submitWhatsAppFlow}>
+                        {t.flowSubmitBtn}
+                      </button>
+                      {flowResultNote && <p className="proof-output out-ok" dir="ltr">{flowResultNote}</p>}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -314,6 +484,16 @@ export function StoryView({
             ) : (
               <p className="outcome-copy">{heldReason}</p>
             )}
+          </div>
+
+          <div className={`surface-card outcome-card ${capiDispatched ? 'tone-ok-card' : 'tone-warn-card'}`}>
+            <div className="outcome-head">
+              <h3 className="outcome-title">{t.capiTitle}</h3>
+              <span className={`badge ${capiDispatched ? 'badge-done' : 'badge-cancelled'}`}>
+                {capiDispatched ? t.capiSentBadge : t.capiWithheldBadge}
+              </span>
+            </div>
+            <p className="outcome-copy">{capiDispatched ? t.capiSentBody : t.capiWithheldBody}</p>
           </div>
 
           {result?.supportTask && (

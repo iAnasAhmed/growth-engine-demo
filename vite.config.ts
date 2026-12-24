@@ -5,6 +5,7 @@ import {
   type Env,
 } from './server/services';
 import { createIpRateLimiter } from './server/rateLimit';
+import { isTestEmail } from './src/engine/adapters';
 
 // Serves /api/* from the dev and preview servers. Every key stays here.
 function engineApi(mode: string) {
@@ -40,8 +41,28 @@ function engineApi(mode: string) {
     const offline = () => send(503, { error: 'offline' });
     const readBody = (fn: (b: Record<string, unknown>) => void) => {
       let raw = '';
-      req.on('data', c => { raw += c; if (raw.length > 4000) req.destroy(); });
-      req.on('end', () => { try { fn(JSON.parse(raw)); } catch { send(400, { error: 'Invalid request.' }); } });
+      let tooLarge = false;
+      req.on('data', c => {
+        if (tooLarge) return;
+        raw += c;
+        if (raw.length > 4000) {
+          tooLarge = true;
+          send(413, { error: 'Request body too large.' });
+          req.destroy();
+        }
+      });
+      req.on('end', () => {
+        if (tooLarge) return;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return send(400, { error: 'Invalid request.' });
+          }
+          fn(parsed as Record<string, unknown>);
+        } catch {
+          send(400, { error: 'Invalid request.' });
+        }
+      });
     };
     const journeyOk = (j: unknown): j is string => typeof j === 'string' && /^[a-z0-9]{12}$/.test(j);
     const ua = String(req.headers['user-agent'] ?? '').slice(0, 300);
@@ -66,6 +87,7 @@ function engineApi(mode: string) {
         if (!journeyOk(b.journey) || !sources.includes(source)) return send(400, { error: 'Invalid request.' });
         if (!name) return send(400, { error: 'Please enter your name.' });
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) return send(400, { error: 'Please enter a valid email.' });
+        if (!isTestEmail(email)) return send(400, { error: 'Demo only: please use a test address (@example.test, @example.com, or @test.local).' });
         const ip = req.socket.remoteAddress ?? '';
         if (!leadLimit.check(ip).allowed) return send(429, { error: 'Please wait a few seconds.' });
         // Track the lead (no personal data in analytics), then send the follow-up. Each step reports on its own.

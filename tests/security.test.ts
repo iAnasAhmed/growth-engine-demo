@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import test from 'node:test';
-import { verifyMetaWebhook, verifyShopifyWebhook } from '../server/webhooks.ts';
+import { verifyMetaWebhook, verifyShopifyWebhook, verifyZidBasicAuth } from '../server/webhooks.ts';
 import { createIpRateLimiter } from '../server/rateLimit.ts';
 
 test('Security check 4a: Shopify webhook verifies valid HMAC and rejects mismatched lengths with 401 (no crash)', () => {
@@ -72,8 +72,39 @@ test('Security check 7: per-IP rate limiter blocks repeated sends with 429 and r
   assert.equal(afterCooldown.status, 200);
 });
 
-test('Security check 8: vite.config.ts binds both dev and preview strictly to 127.0.0.1', () => {
+test('Security check 8: vite.config.ts binds both dev and preview strictly to 127.0.0.1 and enforces test-email + 413 guard', () => {
   const viteConfig = fs.readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
   assert.match(viteConfig, /server:\s*\{\s*host:\s*'127\.0\.0\.1'/);
   assert.match(viteConfig, /preview:\s*\{\s*host:\s*'127\.0\.0\.1'/);
+  assert.match(viteConfig, /isTestEmail\(email\)/);
+  assert.match(viteConfig, /send\(413,/);
+});
+
+test('Security V2: Zid Basic Auth enforces HTTPS and timing-safe credential check', () => {
+  const validHeader = `Basic ${Buffer.from('zid_user:strong_pass_2026').toString('base64')}`;
+  assert.deepEqual(verifyZidBasicAuth(validHeader, 'zid_user', 'strong_pass_2026', true), { ok: true, status: 200 });
+
+  // Non-HTTPS rejected even with valid credentials
+  assert.equal(verifyZidBasicAuth(validHeader, 'zid_user', 'strong_pass_2026', false).status, 401);
+
+  // Wrong password or mismatched lengths rejected cleanly (no crash)
+  const shortPass = `Basic ${Buffer.from('zid_user:x').toString('base64')}`;
+  assert.equal(verifyZidBasicAuth(shortPass, 'zid_user', 'strong_pass_2026', true).status, 401);
+  assert.equal(verifyZidBasicAuth(undefined, 'zid_user', 'strong_pass_2026', true).status, 401);
+});
+
+test('Security V2: rate limiter prunes expired IPs and stays bounded under IP flood', () => {
+  const limiter = createIpRateLimiter(5000, 100);
+  for (let i = 0; i < 250; i++) {
+    limiter.check(`10.0.0.${i}`, 1000 + i * 10);
+  }
+  assert.ok(limiter.size() <= 100);
+});
+
+test('Security V2: public/_headers enforces CSP, X-Frame-Options DENY, and nosniff', () => {
+  const headers = fs.readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+  assert.match(headers, /X-Frame-Options:\s*DENY/);
+  assert.match(headers, /X-Content-Type-Options:\s*nosniff/);
+  assert.match(headers, /Content-Security-Policy:/);
+  assert.match(headers, /frame-ancestors 'none'/);
 });

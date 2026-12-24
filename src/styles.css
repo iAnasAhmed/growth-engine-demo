@@ -194,6 +194,10 @@ h1 em {
   gap: 12px;
 }
 
+.scenario-grid-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
 .scenario-card {
   text-align: start;
   border: 1px solid var(--line);
@@ -452,6 +456,126 @@ h1 em {
   margin-top: 6px !important;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* ---- V2: 1-Screen WhatsApp Flow sheet & Oct 2026 Cost Strip ---- */
+.flow-drawer-wrap {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  display: grid;
+  gap: 10px;
+}
+
+.flow-toggle-btn {
+  width: 100%;
+  justify-self: stretch;
+  text-align: center;
+}
+
+.flow-sheet {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+.flow-sheet-title {
+  margin: 0;
+  font: 600 12px/1.2 var(--mono);
+  color: var(--accent);
+}
+
+.flow-field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.flow-field input {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 10px;
+  padding: 8px 10px;
+  min-height: 40px;
+  font-size: 14px;
+}
+
+.flow-submit {
+  width: 100%;
+}
+
+.cost-strip {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+
+.cost-strip-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.cost-strip-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cost-cell {
+  display: grid;
+  gap: 2px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font: 500 12px/1.35 var(--mono);
+}
+
+.cost-cell strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.inspector-list {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.inspector-list div {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+.inspector-list dt {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.inspector-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.inspector-list code {
+  font: 500 12px/1.4 var(--mono);
 }
 
 /* ---- Outcome & CTA cards ---- */
@@ -734,6 +858,10 @@ legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 }
 
 /* ---- Responsive ---- */
+@media (max-width: 1040px) {
+  .scenario-grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 960px) {
   .scenario-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stage-grid { grid-template-columns: 1fr; }
@@ -744,10 +872,12 @@ legend { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
   .mode-switch { order: 3; width: 100%; justify-content: center; }
   .mode-btn { flex: 1; }
   .lab-grid, .grid { grid-template-columns: 1fr; }
+  .inspector-list div { grid-template-columns: 1fr; gap: 4px; }
 }
 
 @media (max-width: 520px) {
-  .scenario-grid { grid-template-columns: 1fr; }
+  .scenario-grid, .scenario-grid-5 { grid-template-columns: 1fr; }
+  .cost-strip-grid { grid-template-columns: 1fr; }
   .wa-actions { grid-template-columns: 1fr; }
   .engineer-cta .btn-primary { width: 100%; }
 }
