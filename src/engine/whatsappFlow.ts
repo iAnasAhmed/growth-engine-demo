@@ -8,7 +8,7 @@ export type CodFlowInitInput = {
   city: string;
   currentAddress: string;
   shortAddress?: string;
-  locale: 'en' | 'ar';
+  locale: 'en' | 'ar' | 'sq';
 };
 
 export type EndpointlessFlowPayload = {
@@ -26,7 +26,7 @@ export type EndpointlessFlowPayload = {
       city: string;
       current_address: string;
       short_address: string;
-      locale: 'en' | 'ar';
+      locale: 'en' | 'ar' | 'sq';
     };
   };
 };

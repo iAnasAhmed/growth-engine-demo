@@ -7,10 +7,14 @@ const VALID_SCENARIOS: readonly StoryScenarioId[] = [
   'confirmed', 'silent', 'blocked_shopify', 'refused_rto', 'damaged',
 ];
 
+const VALID_LANGS: readonly Lang[] = ['en', 'ar', 'sq'];
+const LANG_LABELS: Record<Lang, string> = { en: 'EN', ar: 'عربي', sq: 'SQ' };
+
 function readInitialUrlState(): { lang: Lang; mode: ViewMode; scenario: StoryScenarioId } {
   if (typeof window === 'undefined') return { lang: 'en', mode: 'story', scenario: 'confirmed' };
   const params = new URLSearchParams(window.location.search);
-  const lang: Lang = params.get('lang') === 'ar' ? 'ar' : 'en';
+  const rawLang = params.get('lang');
+  const lang: Lang = rawLang && (VALID_LANGS as readonly string[]).includes(rawLang) ? (rawLang as Lang) : 'en';
   const mode: ViewMode = params.get('mode') === 'engineer' ? 'engineer' : 'story';
   const rawScenario = params.get('scenario');
   const scenario: StoryScenarioId =
@@ -270,7 +274,7 @@ export function App() {
           </span>
           <span className="brand-stack">
             <span className="brand-title">{t.brandName}</span>
-            <span className="brand-by">{lang === 'ar' ? 'من أنس أحمد' : 'by Anas Ahmed'}</span>
+            <span className="brand-by">{t.brandBy}</span>
           </span>
         </a>
 
@@ -296,13 +300,19 @@ export function App() {
         )}
 
         <div className="top-actions">
-          <button
-            type="button"
-            className="ghost lang-toggle"
-            onClick={() => setLang(current => (current === 'en' ? 'ar' : 'en'))}
-          >
-            {t.switchLang}
-          </button>
+          <div className="lang-switch" role="group" aria-label="Display language">
+            {VALID_LANGS.map(code => (
+              <button
+                key={code}
+                type="button"
+                className={`lang-btn ${lang === code ? 'active' : ''}`}
+                onClick={() => setLang(code)}
+                aria-pressed={lang === code}
+              >
+                {LANG_LABELS[code]}
+              </button>
+            ))}
+          </div>
           {!simulationOnly && (
             <button
               type="button"
